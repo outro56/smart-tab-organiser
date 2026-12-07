@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.3.10
 
 - Improve the AI grouping prompt. It now asks models to group by project, task, or subject rather than website, to prefer a few well-named groups, and to avoid vague names. URL query strings are no longer sent to the model. Every provider receives the same prompt. The prompt also lists existing group names so models reuse them instead of creating near-duplicates, caps results at 12 groups, and groups SharePoint, Microsoft 365, Azure DevOps, and Databricks tabs by project rather than file type or tool.
 - Make the on-device fallback smarter. When no AI model is available, tabs group by site instead of hostname, well-known sites share topics such as Code, Video, and Work, tabs follow the tab that opened them, and leftover single tabs go to **Other**. **Group by domain** as a chosen provider still groups by hostname.
@@ -36,7 +36,7 @@
 - Limit oMLX replies based on the number of tabs so a short grouping request can’t run to the full output limit.
 - Document where to find grouping logs in Firefox, Chrome, Edge, and oMLX.
 
-## Unreleased
+## 1.3.10
 
 ### Added
 
