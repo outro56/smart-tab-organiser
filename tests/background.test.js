@@ -17,6 +17,7 @@ const HOST_ACCESS_SOURCE = fs.readFileSync(
   'utf8'
 );
 const REVIEW_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'review-providers.js'), 'utf8');
+const SITE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'site-grouping.js'), 'utf8');
 const MODEL_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'ai-models.js'), 'utf8');
 
 function eventStub() {
@@ -154,6 +155,7 @@ function loadBackground(extensionOrigin = 'chrome-extension://test') {
   context.resolveStoredModel = (_provider, model) => model || 'test-model';
   vm.runInContext(HOST_ACCESS_SOURCE, context, { filename: 'host-access.js' });
   vm.runInContext(REVIEW_SOURCE, context, { filename: 'review-providers.js' });
+  vm.runInContext(SITE_SOURCE, context, { filename: 'site-grouping.js' });
   vm.runInContext(BACKGROUND_SOURCE, context, { filename: 'background.js' });
   return { chrome, context };
 }
@@ -2308,7 +2310,7 @@ test('local model batches respect the selected model context and merge matching 
   context.fetch = async (url, options) => {
     if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [
       { id: 'larger-model', max_model_len: 32768 },
-      { id: 'test-model', max_model_len: 1200 },
+      { id: 'test-model', max_model_len: 1600 },
     ] }) };
     const body = JSON.parse(options.body);
     const size = body.response_format.json_schema.schema.maxItems;
@@ -2806,6 +2808,25 @@ test('domain fallback works with a missing key, an offline server, or unavailabl
       assert.deepEqual(world.groups.map(group => group.title), ['example.com']);
     });
   }
+});
+
+test('domain fallback groups by site and topic while the domain provider stays per hostname', async () => {
+  const tabs = [
+    makeTab(1, -1, 'Mail', 'https://mail.example.com/'),
+    makeTab(2, -1, 'Docs', 'https://docs.example.com/'),
+    makeTab(3, -1, 'Repo', 'https://github.com/a'),
+    makeTab(4, -1, 'Question', 'https://stackoverflow.com/q'),
+    makeTab(5, -1, 'Inbox', 'https://mail.example.com/inbox'),
+    makeTab(6, -1, 'Pull request', 'https://github.com/b'),
+  ];
+  const fallback = setupOrganizeWorld({ settings: { openaiKey: '' }, tabs: tabs.map(tab => ({ ...tab })), groups: [] });
+  const fallbackResult = await fallback.context.organizeTabs(true, false, '', 1, 1);
+  assert.equal(fallbackResult.domainFallback, true);
+  assert.deepEqual(fallback.groups.map(group => group.title).sort(), ['Code', 'example.com']);
+
+  const primary = setupOrganizeWorld({ settings: { aiProvider: 'domain' }, tabs: tabs.map(tab => ({ ...tab })), groups: [] });
+  await primary.context.organizeTabs(true, false, '', 1, 1);
+  assert.deepEqual(primary.groups.map(group => group.title).sort(), ['github.com', 'mail.example.com']);
 });
 
 test('turning domain fallback off preserves the missing-provider error', async () => {
@@ -3539,6 +3560,66 @@ test('refine prompts list existing groups and keep custom instructions for every
   assert.match(prompt, /MORE than 2 tab\(s\)/);
   assert.match(prompt, /Additional instructions: Group rvsharma\.com as Home/);
   assert.doesNotMatch(context.buildOrganizePrompt([{ title: 'News', url: 'https://news.example.com/' }], ''), /\[ungrouped\]/);
+});
+
+test('organize prompt guides grouping by subject and drops URL queries but keeps fragments', () => {
+  const { context } = loadBackground();
+  const tabs = [
+    { title: 'Flights to Tokyo', url: 'https://example.com/flights?session=secret&q=tokyo#results' },
+    { title: 'Notebook', url: 'https://adb-1.azuredatabricks.net/?o=1#notebook/42' },
+    { title: 'Extension page', url: 'chrome://extensions/?id=abc' },
+  ];
+
+  const full = context.buildOrganizePrompt(tabs, '');
+  assert.match(full, /1\. "Flights to Tokyo" - https:\/\/example\.com\/flights#results\n/);
+  assert.doesNotMatch(full, /session=secret/);
+  assert.match(full, /2\. "Notebook" - https:\/\/adb-1\.azuredatabricks\.net\/#notebook\/42\n/);
+  assert.match(full, /3. "Extension page" - chrome:\/\/extensions\/\?id=abc/);
+  assert.match(full, /GROUPING GUIDELINES:/);
+  assert.match(full, /not just by website/);
+  assert.match(full, /Assign each listed tab to exactly one group/);
+
+  assert.equal(context.buildOrganizePrompt(tabs, '', null, 1, { includeExample: false }), full);
+
+  const refine = context.buildOrganizePrompt([{ ...tabs[0], currentGroup: '' }], '', [], 1);
+  assert.match(refine, /Name a new group after its shared subject/);
+});
+
+test('organize prompt caps groups at 12 and covers Microsoft 365, Azure DevOps, and Databricks by project', () => {
+  const { context } = loadBackground();
+  const prompt = context.buildOrganizePrompt([{ title: 'Budget.xlsx - Excel', url: 'https://acme.sharepoint.com/sites/Payments/x' }], '');
+  assert.match(prompt, /at most 12 groups in total, counting existing groups/);
+  assert.match(prompt, /SharePoint, OneDrive, and Microsoft 365 files/);
+  assert.match(prompt, /Azure DevOps/);
+  assert.match(prompt, /Databricks/);
+  assert.match(prompt, /Never group by file type or tool/);
+});
+
+test('existing group names reach the prompt, with and without tab samples, to avoid duplicate groups', async () => {
+  const run = async settings => {
+    const world = setupOrganizeWorld({
+      settings,
+      tabs: [
+        makeTab(1, 10, 'Payments plan', 'https://acme.sharepoint.com/sites/Payments/plan'),
+        makeTab(2, 10, 'Payments budget', 'https://acme.sharepoint.com/sites/Payments/budget'),
+        makeTab(3, 11, 'Lone tab', 'https://one.example.com/'),
+        makeTab(4, -1, 'Payments pipeline', 'https://dev.azure.com/acme/Payments/_build'),
+        makeTab(5, -1, 'Payments repo', 'https://dev.azure.com/acme/Payments/_git/api'),
+      ],
+      groups: [{ id: 10, title: 'Payments' }, { id: 11, title: 'Reading' }],
+    });
+    world.respondWith([{ groupName: 'Payments', tabIndices: [1, 2] }]);
+    await world.context.organizeTabs(true, false, '', 1, 1, []);
+    return world.prompt;
+  };
+
+  const unique = await run({});
+  assert.match(unique, /^Existing Group "Payments"$/m);
+  assert.match(unique, /^Existing Group "Reading"$/m);
+  assert.match(unique, /Do not create a new group that duplicates or closely matches/);
+
+  const duplicatesAllowed = await run({ uniqueGroupNames: false });
+  assert.doesNotMatch(duplicatesAllowed, /Existing Group "Payments"/);
 });
 
 test('merge mode keeps excluded tabs out of preserved-group samples in the AI prompt', async () => {

@@ -1552,7 +1552,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (result.fallbackInfo) {
           msg += ` Used ${result.providerUsedLabel} after ${result.fallbackInfo.primaryFailedLabel} failed (${result.fallbackInfo.primaryFailedSummary}).`;
         } else if (result.domainFallback) {
-          msg += ' Used domain grouping because no AI model was available.';
+          msg += ' Grouped by site because no AI model was available.';
         } else if (result.providerUsed === 'domain') {
           msg += ' Grouped by domain.';
         }

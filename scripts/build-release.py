@@ -24,6 +24,7 @@ PACKAGE_FILES = (
     "local-model-picker.js",
     "host-access.js",
     "review-providers.js",
+    "site-grouping.js",
     "options.html",
     "options.css",
     "options.js",
@@ -135,7 +136,7 @@ def make_firefox_manifest(manifest: dict[str, object]) -> dict[str, object]:
     firefox = manifest.copy()
     firefox["developer"] = {"name": manifest["author"], "url": manifest["homepage_url"]}
     firefox["options_ui"] = {"page": firefox.pop("options_page"), "open_in_tab": True}
-    firefox["background"] = {"scripts": ["ai-models.js", "host-access.js", "review-providers.js", "background.js"]}
+    firefox["background"] = {"scripts": ["ai-models.js", "host-access.js", "review-providers.js", "site-grouping.js", "background.js"]}
     firefox["browser_specific_settings"] = {
         "gecko": {
             "id": "smart-tab-organiser@outro56",
@@ -190,7 +191,7 @@ def validate_remote_code() -> None:
     if re.search(r"@import\s+(?:url\()?\s*[\"']?https?://", css, re.IGNORECASE):
         fail("remote CSS import found in options.css")
 
-    for relative_path in ("background.js", "ai-models.js", "host-access.js", "review-providers.js", "options.js"):
+    for relative_path in ("background.js", "ai-models.js", "host-access.js", "review-providers.js", "site-grouping.js", "options.js"):
         text = (EXTENSION / relative_path).read_text(encoding="utf-8")
         for pattern in REMOTE_JAVASCRIPT_PATTERNS:
             if pattern.search(text):

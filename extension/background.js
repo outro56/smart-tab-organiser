@@ -1,5 +1,5 @@
 // Firefox loads these dependencies before this script through its manifest.
-if (typeof importScripts === 'function') importScripts('ai-models.js', 'host-access.js', 'review-providers.js');
+if (typeof importScripts === 'function') importScripts('ai-models.js', 'host-access.js', 'review-providers.js', 'site-grouping.js');
 
 const isFirefox = chrome.runtime.getURL('').startsWith('moz-extension:');
 const ollamaOrigins = isFirefox ? 'moz-extension://*' : 'chrome-extension://*';
@@ -916,7 +916,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     if (fb) {
       message += `\n${fb.primaryFailedLabel} failed: ${fb.primaryFailedSummary}`;
     } else if (result.domainFallback) {
-      message += ' Used domain grouping because no AI model was available.';
+      message += ' Grouped by site because no AI model was available.';
     }
     chrome.notifications.create({
       type: 'basic',
@@ -2959,6 +2959,7 @@ function formatExistingGroupsForPrompt(existingGroups) {
   if (!existingGroups || existingGroups.length === 0) return '';
   const lines = existingGroups.map((group) => {
     // Quote names exactly as stored so a model repeating the prompt value matches the real title.
+    if (!Array.isArray(group.tabs)) return `Existing Group ${JSON.stringify(group.title)}`;
     const samples = group.tabs.slice(0, 5).map(t =>
       JSON.stringify(t.title || 'Untitled')
     );
@@ -2969,19 +2970,41 @@ function formatExistingGroupsForPrompt(existingGroups) {
   return `\n\nExisting Groups (merge ungrouped tabs from the list above into these groups when appropriate):
 ${lines}
 
-IMPORTANT: Only assign tabs from the numbered list above. Tabs already in existing groups are not listed and must stay where they are. When merging, use the EXACT group name from an existing group. You can also create new groups for tabs that don't fit.`;
+IMPORTANT: Only assign tabs from the numbered list above. Tabs already in existing groups are not listed and must stay where they are. When merging, use the EXACT group name from an existing group. Do not create a new group that duplicates or closely matches an existing group's subject (for example the same subject worded differently); use the existing group's exact name instead. You can also create new groups for tabs that don't fit.`;
 }
+
+/** Query strings add noise and tokens and may hold tokens or search terms; titles and paths carry the meaning. */
+function promptUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return url;
+    parsed.search = '';
+    return parsed.href;
+  } catch {
+    return url || '';
+  }
+}
+
+const GROUPING_GUIDELINES = `GROUPING GUIDELINES:
+- Group by what the user is doing or researching (a project, task, trip, purchase, or subject), not just by website. Tabs on different sites that serve the same purpose belong together; use titles and URL paths, not only the domain.
+- One site often hosts unrelated subjects (YouTube, Google Docs, GitHub, search results). Split those by subject instead of grouping by domain.
+- Use at most 12 groups in total, counting existing groups. Fewer is better when subjects overlap: prefer a few meaningful groups over many tiny ones or one huge one. Split a group that mixes unrelated subjects. Merge groups that overlap.
+- For SharePoint, OneDrive, and Microsoft 365 files (Word, Excel, PowerPoint, OneNote, Loop), Azure DevOps (boards, repos, pipelines, pull requests), and Databricks (notebooks, jobs, clusters, SQL), group by the project, team, client, or work item the tab serves. Look for it in the title and URL path (site, folder, organization/project, repository, workspace). Ignore file extensions and app suffixes such as " - Excel". Never group by file type or tool (no "Docs", "Sheets", "Slides", "Azure DevOps", or "Databricks" groups) unless the tabs are about the tool itself.
+- Name each group after its shared subject in 1-3 words, e.g. "Japan Trip", "Tax Filing", "React Docs". Do not name groups after a website, and do not use vague names like "Websites", "Links", or "Research".
+- Use "Misc" only for tabs that clearly fit nowhere.`;
+
+const REFINE_NAMING_GUIDELINE = '- Name a new group after its shared subject or task in 1-3 words (e.g. "Japan Trip"), not after a website.';
 
 /**
  * Build the refine prompt: grouped tabs are listed with their current group so the model
  * can keep correct members in place and move only tabs that clearly belong elsewhere.
  */
-function buildRefinePrompt(tabs, customInstructions, existingGroups, minGroupSize, { includeExample, partialBatch }) {
+function buildRefinePrompt(tabs, customInstructions, existingGroups, minGroupSize, { partialBatch }) {
   const tabList = tabs.map((tab, index) => {
     const title = (tab.title || 'Untitled').replace(/"/g, "'");
     const url = tab.url || '';
     const current = tab.currentGroup ? tab.currentGroup.replace(/[[\]]/g, '') : 'ungrouped';
-    return `${index + 1}. [${current}] "${title}" - ${url}`;
+    return `${index + 1}. [${current}] "${title}" - ${promptUrl(url)}`;
   }).join('\n');
   const groupNames = (existingGroups || [])
     .map(group => (group.title || '').trim())
@@ -3005,7 +3028,8 @@ IMPORTANT RULES:
 - Keep every grouped tab in its current group unless it clearly belongs somewhere else. When unsure, keep it where it is.
 - Move a grouped tab only when it clearly belongs to another existing group or to a clearly better new group. Put a grouped tab that fits no group in "Misc".
 - Ungrouped tabs may join an existing group, form a new group, or go to "Misc".
-- To use an existing group, repeat its EXACT name. Never rename existing groups.
+${REFINE_NAMING_GUIDELINE}
+- To use an existing group, repeat its EXACT name. Never rename existing groups. Do not create a new group that duplicates or closely matches an existing group's subject.
 ${partialBatch ? BATCH_TOPIC_RULE : `- A new group other than "Misc" must contain MORE than ${threshold} tab(s).
 - Assign tabs that would form a smaller new group to "Misc". The browser leaves a lone tab where it is if there is no existing "Misc" group.`}
 - NEVER assign tabs to groups named "BOOKMARKS" or "PRs".
@@ -3013,29 +3037,28 @@ ${partialBatch ? BATCH_TOPIC_RULE : `- A new group other than "Misc" must contai
 
 ${customInstructions ? `Additional instructions: ${customInstructions}\n` : ''}
 Return ONLY a JSON array of objects (no markdown, no prose, no domain shorthand like [domain.com]). Include every tab, including tabs that stay in their current group.`
-    + (includeExample ? TAB_GROUPS_EXAMPLE : '\nInclude each listed index once.');
+    + TAB_GROUPS_EXAMPLE;
 }
 
 const TAB_GROUPS_EXAMPLE = ` Example:
-[{"groupName": "Work", "tabIndices": [1, 3, 5]}, {"groupName": "Social", "tabIndices": [2, 4]}, {"groupName": "Misc", "tabIndices": [6, 7]}]`;
+[{"groupName": "Japan Trip", "tabIndices": [1, 3, 5]}, {"groupName": "Tax Filing", "tabIndices": [2, 4]}, {"groupName": "Misc", "tabIndices": [6, 7]}]`;
 const BATCH_TOPIC_RULE = '- Name each topic, including topics with only one tab in this batch. The browser combines matching topics before applying the minimum group size.';
 
 /** Build the tab-categorization prompt shared by every AI provider. */
 function buildOrganizePrompt(tabs, customInstructions, existingGroups = null, minGroupSize = 1, {
-  includeExample = true,
   partialBatch = false,
 } = {}) {
   if (tabs.some(tab => typeof tab.currentGroup === 'string')) {
-    return buildRefinePrompt(tabs, customInstructions, existingGroups, minGroupSize, { includeExample, partialBatch });
+    return buildRefinePrompt(tabs, customInstructions, existingGroups, minGroupSize, { partialBatch });
   }
   const tabList = tabs.map((tab, index) => {
     const title = tab.title || 'Untitled';
     const url = tab.url || '';
-    return `${index + 1}. "${title}" - ${url}`;
+    return `${index + 1}. "${title}" - ${promptUrl(url)}`;
   }).join('\n');
 
-  let basePrompt = `You are a helpful assistant that organizes browser tabs into logical groups. Analyze the following tabs and group them into categories. Return ONLY a JSON array where each object has:
-- "groupName": a short descriptive name for the group (max 20 characters for a new group; to merge, repeat an existing group's exact name)
+  let basePrompt = `You are an expert at organizing browser tabs. Group the tabs below into meaningful groups. Return ONLY a JSON array where each object has:
+- "groupName": a short subject name for the group (max 20 characters for a new group; to merge, repeat an existing group's exact name)
 - "tabIndices": an array of 1-based indices of tabs that belong to this group
 
 Tabs:
@@ -3045,7 +3068,10 @@ ${tabList}`;
 
 
   const threshold = Math.max(1, minGroupSize);
-  basePrompt += `\n\nIMPORTANT RULES:
+  basePrompt += `\n\n${GROUPING_GUIDELINES}
+
+IMPORTANT RULES:
+- Assign each listed tab to exactly one group.
 ${partialBatch ? BATCH_TOPIC_RULE : `- New groups other than "Misc" must contain MORE than ${threshold} tab(s).
 - Assign tabs that don't fit or would form a smaller group to "Misc". The browser leaves a lone tab ungrouped if there is no existing "Misc" group to merge into.`}
 - NEVER add or remove any tabs to groups named "BOOKMARKS" or "PRs". Leave these groups exactly as they are.
@@ -3055,10 +3081,7 @@ ${customInstructions ? `Additional instructions: ${customInstructions}\n` : ''}
 
 Return ONLY a JSON array of objects (no markdown, no prose, no domain shorthand like [domain.com]). Each object must have "groupName" (string) and "tabIndices" (array of numbers).`;
 
-  if (includeExample) return basePrompt + TAB_GROUPS_EXAMPLE;
-  return basePrompt + (partialBatch
-    ? '\nInclude only listed tab indices.'
-    : '\nUse only listed tab indices. Group tabs that share a topic. Use "Misc" for the rest.');
+  return basePrompt + TAB_GROUPS_EXAMPLE;
 }
 
 function takeSseLine(buffer, atEnd) {
@@ -3734,9 +3757,7 @@ async function callLocalModel(rawBaseUrl, model, tabs, customInstructions, exist
     const batch = pending.pop();
     const tabCount = batch.tabs.length;
     const partialBatch = tabCount < tabs.length;
-    const basePrompt = buildOrganizePrompt(batch.tabs, customInstructions, existingGroups, minGroupSize, {
-      includeExample: !useOmlxSchema, partialBatch,
-    });
+    const basePrompt = buildOrganizePrompt(batch.tabs, customInstructions, existingGroups, minGroupSize, { partialBatch });
     const budget = localBatchBudget(contextWindow, basePrompt, tabCount, shortReply || batch.compactReply);
     if (tabCount > 1 && !budget.fits) {
       splitLocalBatch(pending, batch);
@@ -4626,6 +4647,27 @@ function buildPreservedGroupContext(groupFamilies, tabs, minTabs, includeSamples
   return { preservedIds, groupsForPrompt };
 }
 
+const MAX_PROMPT_GROUP_NAMES = 25;
+
+/**
+ * Tell the model about existing groups it has no tab samples for, so it reuses their names instead of
+ * inventing near-duplicates. Same-named groups are merged afterwards, so reuse is safe only when
+ * the run merges into existing groups or unique names are on.
+ */
+function withExistingGroupNames(groupsForPrompt, groupFamilies, canReuseNames) {
+  if (!canReuseNames) return groupsForPrompt;
+  const listed = new Set(groupsForPrompt.map(group => groupTitleKey(group.title)));
+  const extra = [];
+  for (const family of groupFamilies) {
+    const title = normalizeGroupTitle(family[0].title);
+    const key = groupTitleKey(title);
+    if (!key || listed.has(key)) continue;
+    listed.add(key);
+    extra.push({ title });
+  }
+  return [...groupsForPrompt, ...extra].slice(0, MAX_PROMPT_GROUP_NAMES);
+}
+
 function buildRefineContext(groupFamilies, tabs) {
   const titlesById = new Map();
   const groupsForPrompt = [];
@@ -4816,7 +4858,7 @@ async function applyOrganizedGroups({
     } else if (destination) {
       groupedCount += await addTabsToExistingGroup(destination.id, liveTabIds, snapshots);
     } else {
-      const title = domainGrouping ? key : allocateGroupTitle(group.groupName.trim(), takenKeys);
+      const title = domainGrouping ? group.groupName.trim() : allocateGroupTitle(group.groupName.trim(), takenKeys);
       const color = CHROME_TAB_GROUP_COLORS.find(value => !usedColors.has(value))
         || CHROME_TAB_GROUP_COLORS[groupCount % CHROME_TAB_GROUP_COLORS.length];
       if (await createGroup(liveTabIds, { title, color }) === null) continue;
@@ -4992,7 +5034,12 @@ async function organizeTabs(
     const failures = [];
     const { tabsForPrompt, groupsForPrompt } = refine
       ? buildRefineContext(groupFamilies, tabsForAI)
-      : { tabsForPrompt: tabsForAI, groupsForPrompt: preserved.groupsForPrompt };
+      : {
+        tabsForPrompt: tabsForAI,
+        groupsForPrompt: withExistingGroupNames(
+          preserved.groupsForPrompt, groupFamilies, mergeIntoExisting || mergeDuplicateNames
+        ),
+      };
 
     for (const provider of usableChain) {
       try {
@@ -5017,7 +5064,7 @@ async function organizeTabs(
       && failures.every(failure => AI_AVAILABILITY_FAILURES.has(failure.classification.type));
     const domainGrouping = domainPrimary || domainFallback;
     if (domainGrouping) {
-      groups = groupTabsByDomain(tabsForAI);
+      groups = domainFallback ? globalThis.groupTabsBySite(tabsForAI) : groupTabsByDomain(tabsForAI);
       providerUsed = 'domain';
     }
 
