@@ -66,6 +66,41 @@
             </div>
             <div class="setting-item">
               <div class="setting-info">
+                <label class="setting-label" for="autoCloseEnabled">Auto-close matching tabs</label>
+                <p class="setting-description">
+                  Closes tabs whose address matches a pattern below after a delay. Useful for launcher pages that hand a link to a desktop app (Microsoft Teams, Zoom) and leave the tab behind. Pinned tabs and a window's last tab are never closed.
+                </p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="autoCloseEnabled">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div id="autoCloseSettings" hidden>
+              <div class="setting-item setting-item--stacked">
+                <div class="setting-info">
+                  <label class="setting-label" for="autoCloseUrls">URL patterns to auto-close (one per line)</label>
+                  <details class="setup-notes">
+                    <summary>Pattern examples</summary>
+                    <p class="setting-description">A pattern matches the start of the address, including the query and fragment, ignoring case. Leave out the scheme to match both http and https. <code>*</code> matches any text, and in the host part it stops at the first <code>/</code>.<br>
+                    <strong>Teams launcher:</strong> <code>teams.microsoft.com/dl/launcher/launcher.html</code><br>
+                    <strong>Zoom launcher:</strong> <code>*.zoom.us/j/</code><br>
+                    Lines starting with <code>#</code> are comments. Patterns with fewer than 4 literal characters are ignored so they cannot match every tab.</p>
+                  </details>
+                  <p class="setting-description" id="autoCloseUrlsStatus" aria-live="polite"></p>
+                </div>
+                <textarea id="autoCloseUrls" class="custom-instructions-textarea" placeholder="teams.microsoft.com/dl/launcher/launcher.html&#10;*.zoom.us/j/" rows="4" spellcheck="false"></textarea>
+              </div>
+              <div class="setting-item">
+                <div class="setting-info">
+                  <label class="setting-label" for="autoCloseDelay">Auto-close delay (seconds)</label>
+                  <p class="setting-description">Choose a delay from 1 to 3600 seconds. The delay starts when the matching tab opens or navigates.</p>
+                </div>
+                <input type="number" id="autoCloseDelay" min="1" max="3600" value="10" class="api-key-input" style="width: 5em;">
+              </div>
+            </div>
+            <div class="setting-item">
+              <div class="setting-info">
                 <label class="setting-label" for="closeDuplicateTabs">Close duplicate tabs</label>
                 <p class="setting-description">Turn off to keep every copy open when grouping or tidying tabs.</p>
               </div>
@@ -268,7 +303,7 @@
           <p class="section-description">Choose where tab titles and addresses are processed.</p>
 
           <div class="privacy-notice" role="note">
-            <strong>AI data disclosure:</strong> AI organization sends tab titles, URLs without query parameters or fragments, custom instructions, and relevant group names to the selected provider. If fallback is enabled, each attempted provider can receive the same data. A provider can receive the prompt even when its request fails. URL paths can contain private information. Provider terms control API costs and retention.
+            <strong>AI data disclosure:</strong> AI organization sends tab titles, URLs without query parameters (route-style fragments such as <code>#notebook/42</code> are kept), custom instructions, and relevant group names to the selected provider. If fallback is enabled, each attempted provider can receive the same data. A provider can receive the prompt even when its request fails. URL paths and fragments can contain private information. Provider terms control API costs and retention.
           </div>
 
           <div class="setting-item">
@@ -660,6 +695,7 @@
   <script src="local-model-picker.js"></script>
   <script src="host-access.js"></script>
   <script src="review-providers.js"></script>
+  <script src="auto-close.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

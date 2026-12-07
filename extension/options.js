@@ -275,6 +275,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const sortTabsWithinGroupsByTitleCheckbox = document.getElementById('sortTabsWithinGroupsByTitle');
   const organizeOnClickCheckbox = document.getElementById('organizeOnClick');
   const autoOrganizeEnabledCheckbox = document.getElementById('autoOrganizeEnabled');
+  const autoCloseCheckbox = document.getElementById('autoCloseEnabled');
+  const autoCloseSettings = document.getElementById('autoCloseSettings');
+  const autoCloseUrlsInput = document.getElementById('autoCloseUrls');
+  const autoCloseUrlsStatus = document.getElementById('autoCloseUrlsStatus');
+  const autoCloseDelayInput = document.getElementById('autoCloseDelay');
   const autoOrganizeDelayInput = document.getElementById('autoOrganizeDelay');
   const autoOrganizeDelayRow = document.getElementById('autoOrganizeDelayRow');
   const organizeTabsBtn = document.getElementById('organizeTabsBtn');
@@ -522,6 +527,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  function updateAutoCloseUrlsStatus() {
+    const { patterns, ignored } = globalThis.parseAutoCloseUrlPatterns(autoCloseUrlsInput.value);
+    const parts = [`${patterns.length} active ${patterns.length === 1 ? 'pattern' : 'patterns'}`];
+    if (ignored > 0) parts.push(`${ignored} ignored (too short or invalid)`);
+    autoCloseUrlsStatus.textContent = parts.join(', ') + '.';
+  }
+
   // Load saved settings
   const settings = await chrome.storage.local.get([
     'closeDuplicateTabs', 'ignoreQuery', 'ignoreHash', 'reloadTabs',
@@ -530,7 +542,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     'preserveGroups', 'preserveGroupsMinTabs', 'mergeIntoExisting', 'refineExistingGroups', 'uniqueGroupNames',
     'limitGroupsPerWindow', 'maxGroupsPerWindow',
     'excludedDomains', 'sortTabsWithinGroupsByTitle', 'organizeOnClick', 'pinnedUrls',
-    'autoOrganizeEnabled', 'autoOrganizeDelay',
+    'autoOrganizeEnabled', 'autoOrganizeDelay', 'autoCloseEnabled', 'autoCloseUrls', 'autoCloseDelay',
     'githubToken', 'prProvider', ...prProviderInputs.map(input => input.id),
     'prGroupEnabled', 'prGroupColor', 'closedIssueGroupEnabled',
     'githubLabelGroupsEnabled', 'githubLabelGroupsOnClick', 'githubLabelGroupNames', 'githubLabelGroupColors',
@@ -607,6 +619,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   sortTabsWithinGroupsByTitleCheckbox.checked = settings.sortTabsWithinGroupsByTitle === true;
   organizeOnClickCheckbox.checked = settings.organizeOnClick === true;
   autoOrganizeEnabledCheckbox.checked = settings.autoOrganizeEnabled === true;
+  autoCloseCheckbox.checked = settings.autoCloseEnabled === true;
+  autoCloseSettings.hidden = !autoCloseCheckbox.checked;
+  autoCloseUrlsInput.value = typeof settings.autoCloseUrls === 'string' ? settings.autoCloseUrls : '';
+  autoCloseDelayInput.value = globalThis.normalizeAutoCloseDelay(settings.autoCloseDelay);
+  updateAutoCloseUrlsStatus();
   autoOrganizeDelayRow.hidden = !autoOrganizeEnabledCheckbox.checked;
   autoOrganizeDelayInput.value = settings.autoOrganizeDelay !== undefined ? Number(settings.autoOrganizeDelay) : 5;
   if (Array.isArray(settings.pinnedUrls)) {
@@ -1268,6 +1285,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   autoOrganizeEnabledCheckbox.addEventListener('change', () => {
     autoOrganizeDelayRow.hidden = !autoOrganizeEnabledCheckbox.checked;
     chrome.storage.local.set({ autoOrganizeEnabled: autoOrganizeEnabledCheckbox.checked });
+  });
+
+  autoCloseCheckbox.addEventListener('change', () => {
+    autoCloseSettings.hidden = !autoCloseCheckbox.checked;
+    chrome.storage.local.set({ autoCloseEnabled: autoCloseCheckbox.checked });
+  });
+
+  autoCloseUrlsInput.addEventListener('input', () => {
+    updateAutoCloseUrlsStatus();
+    chrome.storage.local.set({ autoCloseUrls: autoCloseUrlsInput.value });
+  });
+
+  autoCloseDelayInput.addEventListener('input', () => {
+    const { min, max } = globalThis.AUTO_CLOSE_DELAY_LIMITS;
+    const value = Number(autoCloseDelayInput.value);
+    if (value >= min && value <= max) chrome.storage.local.set({ autoCloseDelay: value });
   });
 
   autoOrganizeDelayInput.addEventListener('input', () => {

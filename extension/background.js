@@ -1,5 +1,5 @@
 // Firefox loads these dependencies before this script through its manifest.
-if (typeof importScripts === 'function') importScripts('ai-models.js', 'host-access.js', 'review-providers.js', 'site-grouping.js');
+if (typeof importScripts === 'function') importScripts('ai-models.js', 'host-access.js', 'review-providers.js', 'site-grouping.js', 'auto-close.js');
 
 const isFirefox = chrome.runtime.getURL('').startsWith('moz-extension:');
 const ollamaOrigins = isFirefox ? 'moz-extension://*' : 'chrome-extension://*';
@@ -1116,6 +1116,11 @@ async function executeAutoOrganize(windowId) {
 
 // Listen for chrome.alarms for delays >30s
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name.startsWith(AUTO_CLOSE_ALARM_PREFIX)) {
+    const tabId = Number(alarm.name.slice(AUTO_CLOSE_ALARM_PREFIX.length));
+    if (Number.isInteger(tabId)) closeAutoCloseTab(tabId);
+    return;
+  }
   if (alarm.name.startsWith('autoOrganize_')) {
     const windowId = Number(alarm.name.replace('autoOrganize_', ''));
     if (!isNaN(windowId)) {
@@ -1129,10 +1134,83 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (tab.windowId) {
     scheduleAutoOrganize(tab.windowId);
   }
+  scheduleAutoClose(tab);
 });
+
+// ---- Auto-close tabs matching URL patterns ----------------------------------------------------
+// For launcher pages (Teams, Zoom, ...) that hand a link to a desktop app and leave the tab behind.
+const AUTO_CLOSE_ALARM_PREFIX = 'autoCloseTab_';
+const AUTO_CLOSE_SETTING_KEYS = ['autoCloseEnabled', 'autoCloseUrls', 'autoCloseDelay'];
+const autoCloseTimers = new Map(); // tabId -> setTimeout handle
+const autoCloseAlarms = new Set(); // tabIds using chrome.alarms
+
+async function loadAutoCloseRules() {
+  const settings = await chrome.storage.local.get(AUTO_CLOSE_SETTING_KEYS);
+  if (settings.autoCloseEnabled !== true) return null;
+  const { patterns } = globalThis.parseAutoCloseUrlPatterns(settings.autoCloseUrls);
+  if (patterns.length === 0) return null;
+  return { patterns, delaySeconds: globalThis.normalizeAutoCloseDelay(settings.autoCloseDelay) };
+}
+
+function cancelAutoClose(tabId) {
+  clearTimeout(autoCloseTimers.get(tabId));
+  autoCloseTimers.delete(tabId);
+  if (autoCloseAlarms.delete(tabId)) chrome.alarms.clear(`${AUTO_CLOSE_ALARM_PREFIX}${tabId}`);
+}
+
+function cancelAllAutoCloses() {
+  for (const tabId of [...autoCloseTimers.keys(), ...autoCloseAlarms]) cancelAutoClose(tabId);
+  // Alarms outlive the service worker, so also clear ones scheduled before a restart.
+  Promise.resolve(chrome.alarms.getAll())
+    .then((alarms) => {
+      for (const alarm of alarms || []) {
+        if (alarm.name.startsWith(AUTO_CLOSE_ALARM_PREFIX)) chrome.alarms.clear(alarm.name);
+      }
+    })
+    .catch(() => {});
+}
+
+/** Close the tab if it still matches the current rules. Never closes a window's last tab or a pinned tab. */
+async function closeAutoCloseTab(tabId) {
+  cancelAutoClose(tabId);
+  try {
+    const rules = await loadAutoCloseRules();
+    if (!rules) return;
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || tab.pinned || !globalThis.urlMatchesAutoClose(tab.url, rules.patterns)) return;
+    const siblings = await chrome.tabs.query({ windowId: tab.windowId });
+    if (siblings.length <= 1) return;
+    await chrome.tabs.remove(tabId);
+  } catch (error) {
+    if (!isStaleTabError(error)) console.warn('Could not auto-close a tab:', error);
+  }
+}
+
+async function scheduleAutoClose(tab) {
+  const tabId = tab?.id;
+  const url = tab?.url || tab?.pendingUrl;
+  if (!Number.isInteger(tabId) || !url) return;
+  if (autoCloseTimers.has(tabId) || autoCloseAlarms.has(tabId)) return;
+  const rules = await loadAutoCloseRules();
+  if (!rules || !globalThis.urlMatchesAutoClose(url, rules.patterns)) return;
+  if (autoCloseTimers.has(tabId) || autoCloseAlarms.has(tabId)) return;
+  if (rules.delaySeconds >= ALARM_THRESHOLD_SECONDS) {
+    // Alarms survive service-worker shutdown; timers do not.
+    chrome.alarms.create(`${AUTO_CLOSE_ALARM_PREFIX}${tabId}`, { delayInMinutes: rules.delaySeconds / 60 });
+    autoCloseAlarms.add(tabId);
+  } else {
+    autoCloseTimers.set(tabId, setTimeout(() => closeAutoCloseTab(tabId), rules.delaySeconds * 1000));
+  }
+}
+
+chrome.tabs.onRemoved.addListener(cancelAutoClose);
+// ---- end auto-close ---------------------------------------------------------------------------
 
 // Listen for storage changes to handle opt-out during pending timer
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.autoCloseEnabled && changes.autoCloseEnabled.newValue !== true) {
+    cancelAllAutoCloses();
+  }
   if (area === 'local' && changes.autoOrganizeEnabled) {
     // If user disabled auto-organize, clear all pending timers and alarms (P1 issue #1)
     if (changes.autoOrganizeEnabled.newValue !== true) {
@@ -1339,6 +1417,7 @@ chrome.tabs.onCreated.addListener(scheduleBadgeUpdate);
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   scheduleBadgeUpdate();
   if (typeof changeInfo?.url === 'string') {
+    scheduleAutoClose({ ...tab, id: tabId, url: changeInfo.url });
     removeNavigatedTabFromManagedGitHubGroup(tabId, changeInfo.url, tab).catch(error => {
       if (!isStaleTabError(error)) console.warn('Could not update a navigated GitHub issue tab:', error);
     });
@@ -2973,18 +3052,6 @@ ${lines}
 IMPORTANT: Only assign tabs from the numbered list above. Tabs already in existing groups are not listed and must stay where they are. When merging, use the EXACT group name from an existing group. Do not create a new group that duplicates or closely matches an existing group's subject (for example the same subject worded differently); use the existing group's exact name instead. You can also create new groups for tabs that don't fit.`;
 }
 
-/** Query strings add noise and tokens and may hold tokens or search terms; titles and paths carry the meaning. */
-function promptUrl(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return url;
-    parsed.search = '';
-    return parsed.href;
-  } catch {
-    return url || '';
-  }
-}
-
 const GROUPING_GUIDELINES = `GROUPING GUIDELINES:
 - Group by what the user is doing or researching (a project, task, trip, purchase, or subject), not just by website. Tabs on different sites that serve the same purpose belong together; use titles and URL paths, not only the domain.
 - One site often hosts unrelated subjects (YouTube, Google Docs, GitHub, search results). Split those by subject instead of grouping by domain.
@@ -3004,7 +3071,7 @@ function buildRefinePrompt(tabs, customInstructions, existingGroups, minGroupSiz
     const title = (tab.title || 'Untitled').replace(/"/g, "'");
     const url = tab.url || '';
     const current = tab.currentGroup ? tab.currentGroup.replace(/[[\]]/g, '') : 'ungrouped';
-    return `${index + 1}. [${current}] "${title}" - ${promptUrl(url)}`;
+    return `${index + 1}. [${current}] "${title}" - ${url}`;
   }).join('\n');
   const groupNames = (existingGroups || [])
     .map(group => (group.title || '').trim())
@@ -3054,7 +3121,7 @@ function buildOrganizePrompt(tabs, customInstructions, existingGroups = null, mi
   const tabList = tabs.map((tab, index) => {
     const title = tab.title || 'Untitled';
     const url = tab.url || '';
-    return `${index + 1}. "${title}" - ${promptUrl(url)}`;
+    return `${index + 1}. "${title}" - ${url}`;
   }).join('\n');
 
   let basePrompt = `You are an expert at organizing browser tabs. Group the tabs below into meaningful groups. Return ONLY a JSON array where each object has:
@@ -4259,14 +4326,18 @@ async function sortTabsWithinGroupsByTitle(windowId, alwaysPreservedGroupNames, 
   }
 }
 
-/** Remove URL components that usually contain tracking values, tokens, or private state. */
+/**
+ * Remove URL components that usually contain tracking values, tokens, or private state.
+ * A fragment that only routes inside a web app (Databricks `#notebook/42`) is kept because it
+ * identifies the page. Key-value fragments such as `#access_token=...&state=...` are dropped.
+ */
 function sanitizeUrlForAi(rawUrl) {
   try {
     const url = new URL(rawUrl);
     url.username = '';
     url.password = '';
     url.search = '';
-    url.hash = '';
+    if (/[=&]/.test(url.hash) || url.hash.length > 200) url.hash = '';
     return url.toString();
   } catch {
     return '';

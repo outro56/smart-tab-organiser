@@ -18,6 +18,7 @@ const HOST_ACCESS_SOURCE = fs.readFileSync(
 );
 const REVIEW_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'review-providers.js'), 'utf8');
 const SITE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'site-grouping.js'), 'utf8');
+const AUTO_CLOSE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'auto-close.js'), 'utf8');
 const MODEL_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'extension', 'ai-models.js'), 'utf8');
 
 function eventStub() {
@@ -156,6 +157,7 @@ function loadBackground(extensionOrigin = 'chrome-extension://test') {
   vm.runInContext(HOST_ACCESS_SOURCE, context, { filename: 'host-access.js' });
   vm.runInContext(REVIEW_SOURCE, context, { filename: 'review-providers.js' });
   vm.runInContext(SITE_SOURCE, context, { filename: 'site-grouping.js' });
+  vm.runInContext(AUTO_CLOSE_SOURCE, context, { filename: 'auto-close.js' });
   vm.runInContext(BACKGROUND_SOURCE, context, { filename: 'background.js' });
   return { chrome, context };
 }
@@ -170,14 +172,22 @@ test('the toolbar menu opens settings without organizing tabs', async () => {
   assert.equal(settingsOpened, 1);
 });
 
-test('AI URLs exclude credentials, query parameters, and fragments', () => {
+test('AI URLs exclude credentials, query parameters, and key-value fragments but keep route fragments', () => {
   const { context } = loadBackground();
 
-  const result = context.sanitizeUrlForAi(
-    'https://user:secret@example.com/private/path?token=abc#message-42'
+  assert.equal(
+    context.sanitizeUrlForAi('https://user:secret@example.com/private/path?token=abc#message-42'),
+    'https://example.com/private/path#message-42'
   );
-
-  assert.equal(result, 'https://example.com/private/path');
+  assert.equal(
+    context.sanitizeUrlForAi('https://adb-1.azuredatabricks.net/?o=1#notebook/42'),
+    'https://adb-1.azuredatabricks.net/#notebook/42'
+  );
+  assert.equal(
+    context.sanitizeUrlForAi('https://app.example.com/cb#access_token=secret&state=x'),
+    'https://app.example.com/cb'
+  );
+  assert.equal(context.sanitizeUrlForAi('https://example.com/a#' + 'x'.repeat(201)), 'https://example.com/a');
 });
 
 test('AI response parsing keeps usable groups when another group has no indices', () => {
@@ -210,7 +220,7 @@ test('OpenAI GPT-6 and later families retain reasoning token budgets', () => {
   }
 });
 
-test('the OpenAI request body receives only sanitized URLs', async () => {
+test('the OpenAI request body receives only sanitized URLs, keeping route-style fragments', async () => {
   const { context } = loadBackground();
   let requestBody = null;
 
@@ -236,6 +246,7 @@ test('the OpenAI request body receives only sanitized URLs', async () => {
     [
       { title: 'One', url: 'https://example.com/work?token=secret#one' },
       { title: 'Two', url: 'https://example.com/docs?page=2#two' },
+      { title: 'Three', url: 'https://example.com/cb#access_token=secret&state=x' },
     ],
     '',
     null,
@@ -246,9 +257,10 @@ test('the OpenAI request body receives only sanitized URLs', async () => {
   assert.ok(requestBody);
   assert.equal(requestBody.stream, true);
   const prompt = requestBody.messages[0].content;
-  assert.match(prompt, /https:\/\/example\.com\/work/);
-  assert.match(prompt, /https:\/\/example\.com\/docs/);
-  assert.doesNotMatch(prompt, /token=secret|page=2|#one|#two/);
+  assert.match(prompt, /https:\/\/example\.com\/work#one/);
+  assert.match(prompt, /https:\/\/example\.com\/docs#two/);
+  assert.match(prompt, /3\. "Three" - https:\/\/example\.com\/cb\n/);
+  assert.doesNotMatch(prompt, /token=secret|page=2|access_token|state=x/);
 });
 
 test('Claude and Gemini requests use their streaming APIs', async () => {
@@ -3562,23 +3574,19 @@ test('refine prompts list existing groups and keep custom instructions for every
   assert.doesNotMatch(context.buildOrganizePrompt([{ title: 'News', url: 'https://news.example.com/' }], ''), /\[ungrouped\]/);
 });
 
-test('organize prompt guides grouping by subject and drops URL queries but keeps fragments', () => {
+test('organize prompt guides grouping by subject and lists tabs with titles and URLs', () => {
   const { context } = loadBackground();
   const tabs = [
-    { title: 'Flights to Tokyo', url: 'https://example.com/flights?session=secret&q=tokyo#results' },
-    { title: 'Notebook', url: 'https://adb-1.azuredatabricks.net/?o=1#notebook/42' },
-    { title: 'Extension page', url: 'chrome://extensions/?id=abc' },
+    { title: 'Flights to Tokyo', url: 'https://example.com/flights' },
+    { title: 'Notebook', url: 'https://adb-1.azuredatabricks.net/#notebook/42' },
   ];
 
   const full = context.buildOrganizePrompt(tabs, '');
-  assert.match(full, /1\. "Flights to Tokyo" - https:\/\/example\.com\/flights#results\n/);
-  assert.doesNotMatch(full, /session=secret/);
+  assert.match(full, /1\. "Flights to Tokyo" - https:\/\/example\.com\/flights\n/);
   assert.match(full, /2\. "Notebook" - https:\/\/adb-1\.azuredatabricks\.net\/#notebook\/42\n/);
-  assert.match(full, /3. "Extension page" - chrome:\/\/extensions\/\?id=abc/);
   assert.match(full, /GROUPING GUIDELINES:/);
   assert.match(full, /not just by website/);
   assert.match(full, /Assign each listed tab to exactly one group/);
-
   assert.equal(context.buildOrganizePrompt(tabs, '', null, 1, { includeExample: false }), full);
 
   const refine = context.buildOrganizePrompt([{ ...tabs[0], currentGroup: '' }], '', [], 1);
@@ -4217,4 +4225,115 @@ test('refine mode recreates an emptied destination group during cyclic moves', a
   const recreatedWork = world.groups.find(group => group.id === workGroupId);
   assert.equal(recreatedWork?.title, 'Work');
   assert.equal(recreatedWork?.color, 'blue');
+});
+
+const LAUNCHER_URL = 'https://teams.microsoft.com/dl/launcher/launcher.html?url=%2F_%23%2Fl%2Fmessage&type=message&directDl=true';
+const AUTO_CLOSE_ON = { autoCloseEnabled: true, autoCloseUrls: 'teams.microsoft.com/dl/launcher/\n*.zoom.us/j/' };
+
+function setupAutoCloseWorld({ settings = AUTO_CLOSE_ON, tab = {}, siblings = 2 } = {}) {
+  const { chrome, context } = loadBackground();
+  const world = { chrome, context, settings, removed: [], timers: [], cleared: [], alarms: [], clearedAlarms: [] };
+  world.tab = { id: 5, windowId: 1, pinned: false, url: LAUNCHER_URL, ...tab };
+  chrome.storage.local.get = async () => world.settings;
+  chrome.tabs.get = async () => world.tab;
+  chrome.tabs.query = async () => Array.from({ length: siblings }, (_, index) => ({ id: index + 10 }));
+  chrome.tabs.remove = async id => { world.removed.push(id); };
+  chrome.alarms.create = async (name, info) => { world.alarms.push({ name, ...info }); };
+  chrome.alarms.clear = async name => { world.clearedAlarms.push(name); };
+  // The badge debounce also uses setTimeout (300 ms); only record auto-close-sized delays.
+  context.setTimeout = (fn, ms) => {
+    if (ms < 1000) return 0;
+    world.timers.push({ fn, ms });
+    return world.timers.length;
+  };
+  context.clearTimeout = handle => { world.cleared.push(handle); };
+  return world;
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a tab matching an auto-close pattern closes after the configured delay', async () => {
+  const world = setupAutoCloseWorld();
+  await world.chrome.tabs.onCreated.emit(world.tab);
+  await settle();
+  assert.deepEqual(world.timers.map(timer => timer.ms), [10000]);
+  await world.timers[0].fn();
+  assert.deepEqual(world.removed, [5]);
+
+  const zoom = setupAutoCloseWorld({
+    settings: { ...AUTO_CLOSE_ON, autoCloseDelay: 3 },
+    tab: { id: 6, url: 'https://us02web.zoom.us/j/123456?pwd=abc' },
+  });
+  await zoom.chrome.tabs.onCreated.emit(zoom.tab);
+  await settle();
+  assert.deepEqual(zoom.timers.map(timer => timer.ms), [3000]);
+});
+
+test('auto-close does nothing when disabled, without patterns, or for unmatched tabs', async () => {
+  for (const [settings, tab] of [
+    [{ autoCloseUrls: AUTO_CLOSE_ON.autoCloseUrls }, {}],
+    [{ autoCloseEnabled: true, autoCloseUrls: '' }, {}],
+    [{ autoCloseEnabled: true, autoCloseUrls: '*' }, {}],
+    [AUTO_CLOSE_ON, { url: 'https://teams.microsoft.com/_#/conversations' }],
+  ]) {
+    const world = setupAutoCloseWorld({ settings, tab });
+    await world.chrome.tabs.onCreated.emit(world.tab);
+    await settle();
+    assert.deepEqual(world.timers, [], JSON.stringify(settings));
+  }
+});
+
+test('tabs that navigate to a matching URL are scheduled once', async () => {
+  const world = setupAutoCloseWorld();
+  await world.chrome.tabs.onUpdated.emit(5, { url: LAUNCHER_URL }, { ...world.tab, url: LAUNCHER_URL });
+  await settle();
+  await world.chrome.tabs.onUpdated.emit(5, { url: LAUNCHER_URL }, world.tab);
+  await settle();
+  assert.equal(world.timers.length, 1);
+});
+
+test('a matching tab is kept when it navigated away, is pinned, is the last tab, or rules changed', async () => {
+  for (const scenario of [
+    { name: 'navigated away', tab: { url: 'https://teams.microsoft.com/_#/conversations' } },
+    { name: 'pinned', tab: { pinned: true } },
+    { name: 'last tab', siblings: 1 },
+  ]) {
+    const world = setupAutoCloseWorld(scenario);
+    await world.chrome.tabs.onCreated.emit({ ...world.tab, url: LAUNCHER_URL });
+    await settle();
+    await world.timers[0].fn();
+    assert.deepEqual(world.removed, [], scenario.name);
+  }
+
+  const changed = setupAutoCloseWorld();
+  await changed.chrome.tabs.onCreated.emit(changed.tab);
+  await settle();
+  changed.settings = { ...AUTO_CLOSE_ON, autoCloseUrls: '*.zoom.us/j/' };
+  await changed.timers[0].fn();
+  assert.deepEqual(changed.removed, []);
+});
+
+test('long auto-close delays use an alarm that survives service-worker shutdown', async () => {
+  const world = setupAutoCloseWorld({ settings: { ...AUTO_CLOSE_ON, autoCloseDelay: 45 } });
+  await world.chrome.tabs.onCreated.emit(world.tab);
+  await settle();
+  assert.deepEqual(world.alarms, [{ name: 'autoCloseTab_5', delayInMinutes: 0.75 }]);
+  assert.deepEqual(world.timers, []);
+  await world.chrome.alarms.onAlarm.emit({ name: 'autoCloseTab_5' });
+  await settle();
+  assert.deepEqual(world.removed, [5]);
+});
+
+test('turning auto-close off or closing the tab cancels the pending close', async () => {
+  const world = setupAutoCloseWorld();
+  await world.chrome.tabs.onCreated.emit(world.tab);
+  await settle();
+  await world.chrome.storage.onChanged.emit({ autoCloseEnabled: { newValue: false } }, 'local');
+  assert.deepEqual(world.cleared, [1]);
+
+  const closed = setupAutoCloseWorld();
+  await closed.chrome.tabs.onCreated.emit(closed.tab);
+  await settle();
+  await closed.chrome.tabs.onRemoved.emit(5);
+  assert.deepEqual(closed.cleared, [1]);
 });

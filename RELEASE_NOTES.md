@@ -2,7 +2,8 @@
 
 ## 1.3.10
 
-- Improve the AI grouping prompt. It now asks models to group by project, task, or subject rather than website, to prefer a few well-named groups, and to avoid vague names. URL query strings are no longer sent to the model. Every provider receives the same prompt. The prompt also lists existing group names so models reuse them instead of creating near-duplicates, caps results at 12 groups, and groups SharePoint, Microsoft 365, Azure DevOps, and Databricks tabs by project rather than file type or tool.
+- Add **Auto-close matching tabs** (off by default). List URL patterns, such as `teams.microsoft.com/dl/launcher/launcher.html` or `*.zoom.us/j/`, and the extension closes matching tabs after a delay you choose (1–3600 seconds, default 10). Pinned tabs and a window's last tab are never closed.
+- Improve the AI grouping prompt. It now asks models to group by project, task, or subject rather than website, to prefer a few well-named groups, and to avoid vague names. AI requests now keep route-style URL fragments such as Databricks `#notebook/42` while still removing credentials, query strings, and key-value fragments. Every provider receives the same prompt. The prompt also lists existing group names so models reuse them instead of creating near-duplicates, caps results at 12 groups, and groups SharePoint, Microsoft 365, Azure DevOps, and Databricks tabs by project rather than file type or tool.
 - Make the on-device fallback smarter. When no AI model is available, tabs group by site instead of hostname, well-known sites share topics such as Code, Video, and Work, tabs follow the tab that opened them, and leftover single tabs go to **Other**. **Group by domain** as a chosen provider still groups by hostname.
 
 ## 1.3.9

@@ -29,6 +29,7 @@ The extension stores these values in `chrome.storage.local`:
 
 - Duplicate-detection settings
 - Pinned URL rules
+- Auto-close URL patterns and delay
 - Tab-group settings
 - AI provider and model settings
 - Cached cloud model lists, refresh timestamps, and credential fingerprints
@@ -65,7 +66,7 @@ Provider fallback is off by default. If the user enables fallback, the extension
 The request can include:
 
 - Tab titles
-- Tab URLs without query parameters or fragments
+- Tab URLs without credentials or query parameters. A fragment is included only when it routes inside a web app, such as `#notebook/42`; fragments containing `=` or `&` are removed
 - Custom AI instructions
 - Relevant existing group names and sample tab titles
 - In **Refine existing groups** mode, the current group name of each listed tab
@@ -118,7 +119,7 @@ Chrome can download the local model from Google. Chrome controls that model down
 
 The local-model feature sends the AI prompt to a server on the user's own computer or local network. That is either a loopback host (`localhost`, `127.0.0.1`, or another address in `127.0.0.0/8`) or a private-network address as listed above, such as `192.168.1.20`. A server on another machine in the network requires the user to grant host access for that host, either from the options page or by starting organization from the toolbar.
 
-The extension sends tab URLs without query parameters or fragments. URL paths can still contain personal or sensitive information.
+The extension sends tab URLs without credentials or query parameters. It keeps a fragment only when it routes inside a web app, such as `#notebook/42`, and removes fragments containing `=` or `&`. URL paths and fragments can still contain personal or sensitive information.
 
 The server configuration determines whether the server processes the prompt locally or forwards it elsewhere. The server also controls its logs and data retention.
 
