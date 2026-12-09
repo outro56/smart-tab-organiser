@@ -1618,6 +1618,30 @@ test('toolbar click passes the label-group sync preference to either click mode'
   assert.equal(calls[1].options.includeLabelGroups, true);
 });
 
+test('progress and success notifications stay off unless the user turns them on', async () => {
+  const { chrome, context } = loadBackground();
+  const created = [];
+  chrome.notifications.create = async (...args) => { created.push(args); };
+  let settings = {};
+  chrome.storage.local.get = async () => ({ ...settings });
+
+  await context.notifyInfo('organize-progress', { title: 'Organizing tabs' });
+  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  assert.equal(created.length, 0, 'off by default');
+
+  settings = { showNotifications: false };
+  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  assert.equal(created.length, 0, 'off when explicitly disabled');
+
+  settings = { showNotifications: true };
+  await context.notifyInfo('organize-progress', { title: 'Organizing tabs' });
+  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  assert.deepEqual(created, [
+    ['organize-progress', { title: 'Organizing tabs' }],
+    [{ title: 'Tabs organized' }],
+  ]);
+});
+
 test('Firefox toolbar gives visible feedback for a no-op and an unsuccessful grouping run', async () => {
   const { chrome, context } = loadBackground('moz-extension://test');
   const toolbar = {};

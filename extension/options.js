@@ -274,6 +274,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const excludedDomainsInput = document.getElementById('excludedDomains');
   const sortTabsWithinGroupsByTitleCheckbox = document.getElementById('sortTabsWithinGroupsByTitle');
   const organizeOnClickCheckbox = document.getElementById('organizeOnClick');
+  const showNotificationsCheckbox = document.getElementById('showNotifications');
   const autoOrganizeEnabledCheckbox = document.getElementById('autoOrganizeEnabled');
   const autoCloseCheckbox = document.getElementById('autoCloseEnabled');
   const autoCloseSettings = document.getElementById('autoCloseSettings');
@@ -541,7 +542,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     'openaiModel', 'claudeModel', 'geminiModel', 'customInstructionsOptions',
     'preserveGroups', 'preserveGroupsMinTabs', 'mergeIntoExisting', 'refineExistingGroups', 'uniqueGroupNames',
     'limitGroupsPerWindow', 'maxGroupsPerWindow',
-    'excludedDomains', 'sortTabsWithinGroupsByTitle', 'organizeOnClick', 'pinnedUrls',
+    'excludedDomains', 'sortTabsWithinGroupsByTitle', 'organizeOnClick', 'showNotifications', 'pinnedUrls',
     'autoOrganizeEnabled', 'autoOrganizeDelay', 'autoCloseEnabled', 'autoCloseUrls', 'autoCloseDelay',
     'githubToken', 'prProvider', ...prProviderInputs.map(input => input.id),
     'prGroupEnabled', 'prGroupColor', 'closedIssueGroupEnabled',
@@ -618,6 +619,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   mergeIntoExistingCheckbox.checked = settings.mergeIntoExisting === true;
   sortTabsWithinGroupsByTitleCheckbox.checked = settings.sortTabsWithinGroupsByTitle === true;
   organizeOnClickCheckbox.checked = settings.organizeOnClick === true;
+  showNotificationsCheckbox.checked = settings.showNotifications === true;
   autoOrganizeEnabledCheckbox.checked = settings.autoOrganizeEnabled === true;
   autoCloseCheckbox.checked = settings.autoCloseEnabled === true;
   autoCloseSettings.hidden = !autoCloseCheckbox.checked;
@@ -1280,6 +1282,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   
   organizeOnClickCheckbox.addEventListener('change', () => {
     chrome.storage.local.set({ organizeOnClick: organizeOnClickCheckbox.checked });
+  });
+
+  showNotificationsCheckbox.addEventListener('change', () => {
+    chrome.storage.local.set({ showNotifications: showNotificationsCheckbox.checked });
   });
 
   autoOrganizeEnabledCheckbox.addEventListener('change', () => {

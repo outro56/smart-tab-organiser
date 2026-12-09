@@ -1,5 +1,9 @@
 # Release notes
 
+## 1.3.11
+
+- Add **Show desktop notifications** (off by default). Progress and success notifications for organizing and tidying tabs now appear only when you turn it on. Errors, GitHub sync warnings, and the on-device model download notice always appear, and the toolbar badge still shows each result.
+
 ## 1.3.10
 
 - Add **Auto-close matching tabs** (off by default). List URL patterns, such as `teams.microsoft.com/dl/launcher/launcher.html` or `*.zoom.us/j/`, and the extension closes matching tabs after a delay you choose (1–3600 seconds, default 10). Pinned tabs and a window's last tab are never closed.

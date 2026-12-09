@@ -865,7 +865,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     const mergeIntoExisting = settings.mergeIntoExisting === true;
     const customInstructions = settings.customInstructionsOptions || '';
 
-    chrome.notifications.create('organize-progress', {
+    await notifyInfo('organize-progress', {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'Organizing tabs',
@@ -918,7 +918,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     } else if (result.domainFallback) {
       message += ' Grouped by site because no AI model was available.';
     }
-    chrome.notifications.create({
+    await notifyInfo(undefined, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: titleSuccess,
@@ -950,6 +950,14 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
       }
     }
   }
+}
+
+/** Show a progress/success notification only when the user turned notifications on (off by default). Errors always show. */
+async function notifyInfo(id, options) {
+  const { showNotifications } = await chrome.storage.local.get('showNotifications');
+  if (showNotifications !== true) return;
+  if (id) chrome.notifications.create(id, options);
+  else chrome.notifications.create(options);
 }
 
 // Deduplicate then tidy pinned tabs (unpin non-matching, pin & order matching)
@@ -984,7 +992,7 @@ async function runDedupeAndTidyPinned(windowId, options = {}) {
     const message = [dedupeResult.closedCount > 0 ? dedupeResult.message : '', result.message]
       .filter(Boolean).join('. ');
     if (result.success) {
-      chrome.notifications.create({
+      await notifyInfo(undefined, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Pinned tabs tidied',
