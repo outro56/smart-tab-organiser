@@ -865,7 +865,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     const mergeIntoExisting = settings.mergeIntoExisting === true;
     const customInstructions = settings.customInstructionsOptions || '';
 
-    await notifyInfo('organize-progress', {
+    await notifyDesktop('organize-progress', {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'Organizing tabs',
@@ -889,7 +889,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
         : failures.length === 1
           ? `AI organization failed — ${failures[0].providerLabel}`
           : 'AI organization failed';
-      chrome.notifications.create({
+      await notifyDesktop(undefined, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title,
@@ -918,7 +918,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     } else if (result.domainFallback) {
       message += ' Grouped by site because no AI model was available.';
     }
-    await notifyInfo(undefined, {
+    await notifyDesktop(undefined, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: titleSuccess,
@@ -927,7 +927,7 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
     return { ...result, message };
   } catch (err) {
     chrome.notifications.clear('organize-progress');
-    chrome.notifications.create({
+    await notifyDesktop(undefined, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'Organization failed',
@@ -952,12 +952,20 @@ async function runOrganizeWithFeedback(windowId, options = {}) {
   }
 }
 
-/** Show a progress/success notification only when the user turned notifications on (off by default). Errors always show. */
-async function notifyInfo(id, options) {
-  const { showNotifications } = await chrome.storage.local.get('showNotifications');
-  if (showNotifications !== true) return;
-  if (id) chrome.notifications.create(id, options);
-  else chrome.notifications.create(options);
+// Notification failures must never change the result of a tab operation.
+let notificationGeneration = 0;
+async function notifyDesktop(id, options) {
+  const generation = notificationGeneration;
+  try {
+    const { showNotifications } = await chrome.storage.local.get('showNotifications');
+    if (showNotifications !== true || generation !== notificationGeneration) return;
+    const created = id
+      ? await chrome.notifications.create(id, options)
+      : await chrome.notifications.create(options);
+    if (generation !== notificationGeneration) await chrome.notifications.clear(created);
+  } catch (error) {
+    console.warn('Desktop notification unavailable:', error);
+  }
 }
 
 // Deduplicate then tidy pinned tabs (unpin non-matching, pin & order matching)
@@ -992,14 +1000,14 @@ async function runDedupeAndTidyPinned(windowId, options = {}) {
     const message = [dedupeResult.closedCount > 0 ? dedupeResult.message : '', result.message]
       .filter(Boolean).join('. ');
     if (result.success) {
-      await notifyInfo(undefined, {
+      await notifyDesktop(undefined, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Pinned tabs tidied',
         message: message || 'Pinned tabs updated.'
       });
     } else {
-      chrome.notifications.create({
+      await notifyDesktop(undefined, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Tidy pinned tabs failed',
@@ -1010,7 +1018,7 @@ async function runDedupeAndTidyPinned(windowId, options = {}) {
     return { ...result, message };
   } catch (error) {
     console.error('Error in runDedupeAndTidyPinned:', error);
-    chrome.notifications.create({
+    await notifyDesktop(undefined, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'Tidy pinned tabs failed',
@@ -1216,6 +1224,12 @@ chrome.tabs.onRemoved.addListener(cancelAutoClose);
 
 // Listen for storage changes to handle opt-out during pending timer
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.showNotifications && changes.showNotifications.newValue !== true) {
+    notificationGeneration++;
+    chrome.notifications.getAll()
+      .then(active => Promise.all(Object.keys(active).map(id => chrome.notifications.clear(id))))
+      .catch(error => console.warn('Could not dismiss desktop notifications:', error));
+  }
   if (area === 'local' && changes.autoCloseEnabled && changes.autoCloseEnabled.newValue !== true) {
     cancelAllAutoCloses();
   }
@@ -3026,7 +3040,7 @@ async function syncEnabledReviewAndIssueGroups(windowId, stages = {}) {
   if (warnings.length > 0) {
     const uniqueWarnings = Array.from(new Set(warnings));
     console.warn('Code review and issue group refresh warnings:', uniqueWarnings);
-    await chrome.notifications.create('github-sync-warning', {
+    await notifyDesktop('github-sync-warning', {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: 'Code reviews or issue groups not fully refreshed',
@@ -4162,7 +4176,7 @@ async function ensureChromeAiReady() {
     throw new AiProviderError({ provider: 'chrome-ai', message: status.message, unavailable: true });
   }
   if (status.state === 'downloadable' || status.state === 'downloading') {
-    chrome.notifications.create({
+    await notifyDesktop(undefined, {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
       title: 'Downloading on-device model',

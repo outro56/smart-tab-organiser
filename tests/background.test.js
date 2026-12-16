@@ -1625,17 +1625,17 @@ test('progress and success notifications stay off unless the user turns them on'
   let settings = {};
   chrome.storage.local.get = async () => ({ ...settings });
 
-  await context.notifyInfo('organize-progress', { title: 'Organizing tabs' });
-  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  await context.notifyDesktop('organize-progress', { title: 'Organizing tabs' });
+  await context.notifyDesktop(undefined, { title: 'Tabs organized' });
   assert.equal(created.length, 0, 'off by default');
 
   settings = { showNotifications: false };
-  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  await context.notifyDesktop(undefined, { title: 'Tabs organized' });
   assert.equal(created.length, 0, 'off when explicitly disabled');
 
   settings = { showNotifications: true };
-  await context.notifyInfo('organize-progress', { title: 'Organizing tabs' });
-  await context.notifyInfo(undefined, { title: 'Tabs organized' });
+  await context.notifyDesktop('organize-progress', { title: 'Organizing tabs' });
+  await context.notifyDesktop(undefined, { title: 'Tabs organized' });
   assert.deepEqual(created, [
     ['organize-progress', { title: 'Organizing tabs' }],
     [{ title: 'Tabs organized' }],
@@ -4360,4 +4360,41 @@ test('turning auto-close off or closing the tab cancels the pending close', asyn
   await settle();
   await closed.chrome.tabs.onRemoved.emit(5);
   assert.deepEqual(closed.cleared, [1]);
+});
+
+test('the desktop switch covers errors and model downloads and dismisses existing notices', async () => {
+  const { chrome, context } = loadBackground();
+  const created = [];
+  const cleared = [];
+  let enabled = false;
+  chrome.storage.local.get = async () => ({ showNotifications: enabled });
+  chrome.notifications.create = async (notice) => { created.push(notice.title); };
+  chrome.notifications.getAll = async () => ({ 'organize-progress': {}, previous: {} });
+  chrome.notifications.clear = async (id) => { cleared.push(id); };
+  context.checkChromeAiAvailability = async () => ({ available: true, state: 'downloadable' });
+  context.resolveTargetWindowId = async () => { throw new Error('No window'); };
+  context.updateBadge = async () => {};
+  for (enabled of [false, true]) {
+    await context.ensureChromeAiReady();
+    const result = await context.runDedupeAndTidyPinned(1);
+    assert.equal(result.error, 'No window');
+    assert.deepEqual(created, enabled ? ['Downloading on-device model', 'Tidy pinned tabs failed'] : []);
+  }
+  enabled = false;
+  await chrome.storage.onChanged.emit({ showNotifications: { newValue: false } }, 'local');
+  assert.deepEqual(cleared.sort(), ['organize-progress', 'previous']);
+});
+
+test('turning notifications off dismisses a notice still being created', async () => {
+  const { chrome, context } = loadBackground();
+  const cleared = [];
+  chrome.storage.local.get = async () => ({ showNotifications: true });
+  chrome.notifications.getAll = async () => ({});
+  chrome.notifications.clear = async id => { cleared.push(id); };
+  chrome.notifications.create = async () => {
+    await chrome.storage.onChanged.emit({ showNotifications: { newValue: false } }, 'local');
+    return 'late';
+  };
+  await context.notifyDesktop(undefined, { title: 'Late result' });
+  assert.deepEqual(cleared, ['late']);
 });

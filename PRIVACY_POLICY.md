@@ -189,7 +189,7 @@ The extension package contains all executable code. It does not download or exec
 | `tabs` | Read tab titles and URLs, then close, reload, pin, move, or reorder tabs. |
 | `storage` | Store settings and optional credentials in extension-local storage. |
 | `tabGroups` | Create, update, collapse, expand, and remove tab groups. |
-| `notifications` | Show progress, results, and errors for user-started operations. |
+| `notifications` | Show progress, results, warnings, and errors only when desktop notifications are enabled. |
 | `contextMenus` | Add tab-management commands to the extension action menu. |
 | AI API hosts | Send AI requests and refresh model lists for saved cloud keys in Settings. |
 | Optional host permission (`https://*/*`) | Allow origin-scoped HTTPS access for a configured custom AI host, GitLab.com, or Azure DevOps Services after a user gesture. |
