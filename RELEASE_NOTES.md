@@ -1,5 +1,9 @@
 # Release notes
 
+## 1.3.12
+
+- Turning off **Show desktop notifications** now silences all notices, including errors, GitHub sync warnings, and on-device model downloads. It also clears existing notices. The toolbar badge still shows the result.
+
 ## 1.3.11
 
 - Add **Show desktop notifications** (off by default). Progress and success notifications for organizing and tidying tabs now appear only when you turn it on. Errors, GitHub sync warnings, and the on-device model download notice always appear, and the toolbar badge still shows each result.
